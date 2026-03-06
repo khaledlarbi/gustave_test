@@ -1122,5 +1122,199 @@ var_Rao_multiple <- function(y = NULL, ..., precalc = NULL, id = NULL) {
     var_fin <- var_Rao(y = y, precalc = q_rao)
     return(var_fin)
   }
-  
+
+}
+
+
+#' Variance estimator for multiple stage sampling (direct formula)
+#'
+#' @aliases var_rao_multiple_directe
+#'
+#' @param y A (sparse) numerical matrix of the variable(s) whose variance of their total
+#'   is to be estimated.
+#' @param ... Arguments named \code{descriptionX} where \code{X} is an integer
+#' that describe each stage of the sample (same format as \code{\link{var_Rao_multiple}}).
+#' @param precalc A list of pre-calculated results provided by \code{var_rao_multiple_directe}.
+#' @param id A vector of identifiers of the units from the last stage used in the calculation.
+#'
+#' @return \itemize{ \item if \code{y} is not \code{NULL} (calculation step) : a
+#'   numerical vector of size the number of columns of y. \item if \code{y} is
+#'   \code{NULL} (pre-calculation step) : a list containing pre-calculated data.
+#'   Note that \code{pik} corresponds to the overall inclusion probability of each
+#'   last-stage unit.}
+#'
+#' @details \code{var_rao_multiple_directe} computes the same total variance estimate
+#' as \code{\link{var_Rao_multiple}} but applies the direct (non-recursive) formula
+#' from Rao (1975) rather than a recursive application of \code{\link{var_Rao}}.
+#'
+#' For a p-stage design, the total variance is decomposed as:
+#' \deqn{\hat{V}_{tot} = \hat{V}^{(1)}_{naive} + \sum_{k=2}^{p}
+#'   \sum_{s_1 \cdots s_{k-1}}
+#'   \left[\prod_{m=1}^{k-1}\left(w_m^2 - Q_m\right)\right]
+#'   \hat{V}^{(k)}_{naive}}
+#' where \eqn{w_m = 1/\pi_m} is the sampling weight at stage \eqn{m} and
+#' \eqn{Q_m} is the diagonal term of the stage-\eqn{m} quadratic form.
+#'
+#' @export
+#'
+#' @author Khaled Larbi
+#'
+#' @references Rao, J.N.K (1975), "Unbiased variance estimation for multistage designs",
+#'   \emph{Sankhya}, C n°37
+#'
+#' @seealso \code{\link{var_Rao_multiple}}
+var_rao_multiple_directe <- function(y = NULL, ..., precalc = NULL, id = NULL) {
+  extra_args <- list(...)
+  descriptions_args <- grepl(pattern = "description\\d{1,}", x = names(extra_args))
+  nb_stages <- sum(descriptions_args)
+
+  if (is.null(precalc)) {
+    descriptions <- extra_args[descriptions_args]
+
+    # ---- Stage 1 ----
+    desc_1 <- descriptions[["description1"]]
+    id_psu <- desc_1$precalc$id
+    pik_1  <- stats::setNames(desc_1$precalc$pik,   id_psu)
+    diago_1 <- stats::setNames(desc_1$precalc$diago, id_psu)
+
+    stage_data <- vector("list", nb_stages)
+    stage_data[[1]] <- list(
+      var_fn  = desc_1$var_fn,
+      precalc = desc_1$precalc,
+      pik     = pik_1,
+      diago   = diago_1
+    )
+
+    # cumul_weight_current[unit_id] = product of (1/pik^2 - diago) for all
+    # ancestors from stage 1 up to the current level.
+    # Initialised at stage-1 level: weight to apply to stage-2 contributions.
+    cumul_weight_current <- 1 / pik_1^2 - diago_1  # named by PSU id
+
+    for (k in 2:nb_stages) {
+      desc_k     <- descriptions[[paste0("description", k)]]
+      parent_ids <- names(desc_k)   # stage-(k-1) unit ids
+
+      var_fns_k  <- stats::setNames(sapply(desc_k, `[[`, "var_fn"), parent_ids)
+      precalcs_k <- stats::setNames(lapply(desc_k, `[[`, "precalc"), parent_ids)
+
+      # parent_map: maps each stage-k unit id -> its stage-(k-1) parent id
+      unit_ids_per_parent <- lapply(precalcs_k, `[[`, "id")
+      parent_map_k <- stats::setNames(
+        rep(parent_ids, sapply(unit_ids_per_parent, length)),
+        unlist(unit_ids_per_parent)
+      )
+
+      # Conditional inclusion probabilities at stage k (named by stage-k unit id)
+      pik_k <- unlist(lapply(parent_ids, function(p) {
+        stats::setNames(precalcs_k[[p]]$pik, precalcs_k[[p]]$id)
+      }))
+
+      # Diagonal Q terms at stage k (named by stage-k unit id)
+      diago_k <- unlist(lapply(parent_ids, function(p) {
+        stats::setNames(precalcs_k[[p]]$diago, precalcs_k[[p]]$id)
+      }))
+
+      stage_data[[k]] <- list(
+        var_fns      = var_fns_k,
+        precalcs     = precalcs_k,
+        parent_map   = parent_map_k,
+        pik          = pik_k,
+        diago        = diago_k,
+        # cumul_weight[parent] = prod_{m=1}^{k-1}(w_m^2 - Q_m) for that parent
+        cumul_weight = cumul_weight_current[parent_ids]
+      )
+
+      if (k < nb_stages) {
+        # Propagate cumulative weight to next stage: indexed by stage-k unit id
+        cumul_weight_current <- (
+          cumul_weight_current[parent_map_k] * (1 / pik_k^2 - diago_k)
+        )
+        names(cumul_weight_current) <- names(parent_map_k)
+      }
+    }
+
+    # Overall inclusion probability for each last-stage unit
+    id_last     <- names(stage_data[[nb_stages]]$parent_map)
+    overall_pik <- stage_data[[nb_stages]]$pik[id_last]
+
+    # Trace back through ancestors to multiply conditional piks
+    current_units <- stage_data[[nb_stages]]$parent_map[id_last]
+    for (k in (nb_stages - 1):1) {
+      overall_pik   <- overall_pik * stage_data[[k]]$pik[current_units]
+      if (k > 1) {
+        current_units <- stage_data[[k]]$parent_map[current_units]
+      }
+    }
+    names(overall_pik) <- id_last
+
+    id  <- id_last
+    pik <- overall_pik
+
+  } else {
+    list2env(precalc, envir = environment())
+  }
+
+  if (is.null(y)) {
+    return(list(nb_stages = nb_stages, stage_data = stage_data, id = id, pik = pik))
+  }
+
+  # ---- Computation step ----
+  if (is.null(rownames(y))) {
+    warning("y must be a row-named matrix : rownames are assumed to be those from the id argument.")
+    rownames(y) <- id
+  } else {
+    if (any(sort(rownames(y)) != sort(id))) {
+      stop("id arguments and y rownames must contain the same elements.")
+    }
+    if (any(rownames(y) != id)) {
+      warning("y's rows have been sorted to match with the id parameter")
+      y <- y[id, , drop = FALSE]
+    }
+  }
+
+  # Build estimated totals at each stage level by aggregating y upward.
+  # y_levels[[k]] = estimated totals within stage-k units.
+  y_levels <- vector("list", nb_stages)
+  y_levels[[nb_stages]] <- y
+
+  for (k in (nb_stages - 1):1) {
+    sd_kp1 <- stage_data[[k + 1]]
+    y_levels[[k]] <- sum_by(
+      y  = y_levels[[k + 1]],
+      by = sd_kp1$parent_map[rownames(y_levels[[k + 1]])],
+      w  = 1 / sd_kp1$pik[rownames(y_levels[[k + 1]])]
+    )
+  }
+
+  # Stage 1: apply var_fn_1 to estimated PSU totals (no extra weight needed)
+  sd_1    <- stage_data[[1]]
+  var_tot <- do.call(
+    what = sd_1$var_fn,
+    args = list("y" = y_levels[[1]][sd_1$precalc$id, , drop = FALSE],
+                "precalc" = sd_1$precalc)
+  )
+
+  # Stages 2, ..., nb_stages: for each parent unit apply var_fn_k with
+  # cumulative weight prod_{m=1}^{k-1}(w_m^2 - Q_m).
+  for (k in 2:nb_stages) {
+    sd_k        <- stage_data[[k]]
+    parent_ids_k <- names(sd_k$var_fns)
+
+    var_k_contributions <- lapply(parent_ids_k, function(parent) {
+      unit_ids_parent <- sd_k$precalcs[[parent]]$id
+      y_k_parent      <- y_levels[[k]][unit_ids_parent, , drop = FALSE]
+
+      precalc_with_w   <- sd_k$precalcs[[parent]]
+      precalc_with_w$w <- rep(sd_k$cumul_weight[[parent]], nrow(y_k_parent))
+
+      do.call(
+        what = sd_k$var_fns[[parent]],
+        args = list("y" = y_k_parent, "precalc" = precalc_with_w)
+      )
+    })
+
+    var_tot <- var_tot + Reduce(`+`, var_k_contributions)
+  }
+
+  return(var_tot)
 }

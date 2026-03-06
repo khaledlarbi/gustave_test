@@ -647,3 +647,394 @@ test_that("var_Rao works well - DT/SRS/Poisson",{
   
   expect_equal(var_with_Rao, var_tot)
 })
+
+
+# ---------------------------------------------------------------------------
+# Tests de cohérence : var_Rao_multiple  vs  var_rao_multiple_directe
+# ---------------------------------------------------------------------------
+
+# Helpers partagés entre plusieurs tests
+.make_2stage_setup <- function(seed = 1L) {
+  set.seed(seed)
+  n_psu     <- 10L
+  n_per_psu <- sample(5:10, n_psu, replace = TRUE)
+  id_psu    <- paste0("id_psu", seq_len(n_psu))
+  psu_by_ssu <- setNames(
+    rep(id_psu, n_per_psu),
+    paste0("id_ssu", seq_len(sum(n_per_psu)))
+  )
+  id_ssu  <- names(psu_by_ssu)
+  pi_psu  <- setNames(runif(n_psu, 0.2, 0.8), id_psu)
+  pi_ssu  <- setNames(runif(length(id_ssu), 0.2, 0.8), id_ssu)
+
+  desc1 <- list(
+    var_fn  = "var_srs",
+    precalc = var_srs(y = NULL, pik = pi_psu, id = id_psu)
+  )
+  desc2 <- lapply(setNames(id_psu, id_psu), function(psu) {
+    ind <- which(psu_by_ssu == psu)
+    list(var_fn  = "var_pois",
+         precalc = var_pois(y = NULL, pik = pi_ssu[ind], id = id_ssu[ind]))
+  })
+
+  y <- matrix(rnorm(length(id_ssu)), ncol = 1,
+              dimnames = list(id_ssu, NULL))
+
+  list(desc1 = desc1, desc2 = desc2, y = y,
+       id_psu = id_psu, id_ssu = id_ssu,
+       pi_psu = pi_psu, pi_ssu = pi_ssu, psu_by_ssu = psu_by_ssu)
+}
+
+.make_3stage_setup <- function(seed = 2L) {
+  set.seed(seed)
+  n_psu     <- 8L
+  n_per_psu <- sample(3:6, n_psu, replace = TRUE)
+  id_psu    <- paste0("id_psu", seq_len(n_psu))
+  psu_by_ssu <- setNames(
+    rep(id_psu, n_per_psu),
+    paste0("id_ssu", seq_len(sum(n_per_psu)))
+  )
+  id_ssu <- names(psu_by_ssu)
+  pi_psu <- setNames(runif(n_psu, 0.3, 0.8), id_psu)
+  pi_ssu_by_psu <- setNames(sample(c(0.2, 0.4, 0.6), n_psu, replace = TRUE), id_psu)
+  pi_ssu <- setNames(pi_ssu_by_psu[psu_by_ssu], id_ssu)
+
+  n_per_ssu  <- sample(3:8, length(id_ssu), replace = TRUE)
+  ssu_by_tsu <- setNames(
+    rep(id_ssu, n_per_ssu),
+    paste0("id_tsu", seq_len(sum(n_per_ssu)))
+  )
+  id_tsu <- names(ssu_by_tsu)
+  pi_tsu <- setNames(runif(length(id_tsu), 0.2, 0.8), id_tsu)
+
+  x_bal <- matrix(rnorm(n_psu * 3), ncol = 3, dimnames = list(id_psu, NULL))
+
+  desc1 <- list(
+    var_fn  = "varDT",
+    precalc = varDT(y = NULL, pik = pi_psu, x = x_bal, id = id_psu)
+  )
+  desc2 <- lapply(setNames(id_psu, id_psu), function(psu) {
+    ind <- which(psu_by_ssu == psu)
+    list(var_fn  = "var_srs",
+         precalc = var_srs(y = NULL, pik = pi_ssu[ind], id = id_ssu[ind]))
+  })
+  desc3 <- lapply(setNames(id_ssu, id_ssu), function(ssu) {
+    ind <- which(ssu_by_tsu == ssu)
+    list(var_fn  = "var_pois",
+         precalc = var_pois(y = NULL, pik = pi_tsu[ind], id = id_tsu[ind]))
+  })
+
+  y <- matrix(rnorm(length(id_tsu)), ncol = 1,
+              dimnames = list(id_tsu, NULL))
+
+  list(desc1 = desc1, desc2 = desc2, desc3 = desc3, y = y,
+       id_tsu = id_tsu, id_ssu = id_ssu, id_psu = id_psu,
+       pi_psu = pi_psu, pi_ssu = pi_ssu, pi_tsu = pi_tsu,
+       psu_by_ssu = psu_by_ssu, ssu_by_tsu = ssu_by_tsu)
+}
+
+
+test_that("var_rao_multiple_directe == var_Rao_multiple : 2 stages SRS/Poisson", {
+  s <- .make_2stage_setup(seed = 1L)
+
+  prec_rec <- var_Rao_multiple(y = NULL,
+                               description1 = s$desc1,
+                               description2 = s$desc2)
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2)
+
+  v_rec <- suppressWarnings(var_Rao_multiple(y = s$y, precalc = prec_rec))
+  v_dir <- suppressWarnings(var_rao_multiple_directe(y = s$y, precalc = prec_dir))
+
+  expect_equal(v_dir, v_rec)
+})
+
+test_that("var_rao_multiple_directe == var_Rao_multiple : 2 stages, plusieurs variables", {
+  s <- .make_2stage_setup(seed = 3L)
+  y_multi <- matrix(rnorm(length(s$id_ssu) * 4L), ncol = 4L,
+                    dimnames = list(s$id_ssu, NULL))
+
+  prec_rec <- var_Rao_multiple(y = NULL, description1 = s$desc1, description2 = s$desc2)
+  prec_dir <- var_rao_multiple_directe(y = NULL, description1 = s$desc1, description2 = s$desc2)
+
+  v_rec <- suppressWarnings(var_Rao_multiple(y = y_multi, precalc = prec_rec))
+  v_dir <- suppressWarnings(var_rao_multiple_directe(y = y_multi, precalc = prec_dir))
+
+  expect_equal(v_dir, v_rec)
+})
+
+test_that("var_rao_multiple_directe == var_Rao_multiple : 2 stages varDT/var_srs (LFS data)", {
+  precalc1 <- varDT(
+    y   = NULL,
+    pik = lfs_samp_area$pik_area,
+    x   = as.matrix(lfs_samp_area[c("pik_area", "income")]),
+    id  = lfs_samp_area$id_area
+  )
+  desc1 <- list(var_fn = "varDT", precalc = precalc1)
+  desc2 <- lapply(
+    split(lfs_samp_dwel, lfs_samp_dwel$id_area),
+    function(x) list(var_fn  = "var_srs",
+                     precalc = var_srs(y = NULL, pik = x$pik_dwel, id = x$id_dwel))
+  )
+
+  y_dw <- sum_by(as.numeric(lfs_samp_ind$unemp), lfs_samp_ind$id_dwel)
+  y    <- matrix(y_dw, ncol = 1, dimnames = list(names(y_dw), NULL))
+
+  prec_rec <- var_Rao_multiple(y = NULL, description1 = desc1, description2 = desc2)
+  prec_dir <- var_rao_multiple_directe(y = NULL, description1 = desc1, description2 = desc2)
+
+  v_rec <- suppressWarnings(var_Rao_multiple(y = y, precalc = prec_rec))
+  v_dir <- suppressWarnings(var_rao_multiple_directe(y = y, precalc = prec_dir))
+
+  expect_equal(v_dir, v_rec)
+})
+
+test_that("var_rao_multiple_directe == var_Rao_multiple : 3 stages varDT/SRS/Poisson", {
+  s <- .make_3stage_setup(seed = 2L)
+
+  prec_rec <- var_Rao_multiple(y = NULL,
+                               description1 = s$desc1,
+                               description2 = s$desc2,
+                               description3 = s$desc3)
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2,
+                                       description3 = s$desc3)
+
+  v_rec <- suppressWarnings(var_Rao_multiple(y = s$y, precalc = prec_rec))
+  v_dir <- suppressWarnings(var_rao_multiple_directe(y = s$y, precalc = prec_dir))
+
+  expect_equal(v_dir, v_rec)
+})
+
+test_that("var_rao_multiple_directe == var_Rao_multiple : 3 stages, plusieurs variables", {
+  s <- .make_3stage_setup(seed = 5L)
+  y_multi <- matrix(rnorm(length(s$id_tsu) * 3L), ncol = 3L,
+                    dimnames = list(s$id_tsu, NULL))
+
+  prec_rec <- var_Rao_multiple(y = NULL,
+                               description1 = s$desc1,
+                               description2 = s$desc2,
+                               description3 = s$desc3)
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2,
+                                       description3 = s$desc3)
+
+  v_rec <- suppressWarnings(var_Rao_multiple(y = y_multi, precalc = prec_rec))
+  v_dir <- suppressWarnings(var_rao_multiple_directe(y = y_multi, precalc = prec_dir))
+
+  expect_equal(v_dir, v_rec)
+})
+
+test_that("var_rao_multiple_directe : appel en une passe (y et descriptions ensemble)", {
+  s <- .make_2stage_setup(seed = 7L)
+
+  v_onestep <- suppressWarnings(
+    var_rao_multiple_directe(y = s$y,
+                             description1 = s$desc1,
+                             description2 = s$desc2)
+  )
+
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2)
+  v_twostep <- suppressWarnings(
+    var_rao_multiple_directe(y = s$y, precalc = prec_dir)
+  )
+
+  expect_equal(v_onestep, v_twostep)
+})
+
+test_that("var_rao_multiple_directe : pik globaux corrects (produit des piks conditionnels)", {
+  s <- .make_2stage_setup(seed = 9L)
+
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2)
+
+  # pik global = pi_psu[psu_of_ssu] * pi_ssu[ssu]
+  expected_pik <- s$pi_psu[s$psu_by_ssu] * s$pi_ssu
+  names(expected_pik) <- s$id_ssu
+
+  expect_equal(prec_dir$pik[s$id_ssu], expected_pik[s$id_ssu])
+})
+
+test_that("var_rao_multiple_directe : y permuté donne le même résultat", {
+  s <- .make_2stage_setup(seed = 11L)
+
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2)
+
+  set.seed(11L)
+  y_perm <- s$y[sample(nrow(s$y)), , drop = FALSE]
+
+  v_ref  <- suppressWarnings(var_rao_multiple_directe(y = s$y,    precalc = prec_dir))
+  v_perm <- suppressWarnings(var_rao_multiple_directe(y = y_perm, precalc = prec_dir))
+
+  expect_equal(v_perm, v_ref)
+})
+
+
+# ---------------------------------------------------------------------------
+# Tests de cohérence des termes diagonaux
+# ---------------------------------------------------------------------------
+
+test_that("var_Rao_multiple : diago combiné satisfait la formule analytique de Rao (2 étapes)", {
+  s <- .make_2stage_setup(seed = 13L)
+
+  prec_rec <- var_Rao_multiple(y = NULL, description1 = s$desc1, description2 = s$desc2)
+  q_rao    <- prec_rec$q_rao
+
+  # Q1[psu] : termes diagonaux de l'estimateur de variance au 1er degré
+  q1 <- setNames(s$desc1$precalc$diago, s$desc1$precalc$id)
+
+  # Q2[ssu] : termes diagonaux conditionnels au 2e degré
+  q2 <- unlist(lapply(s$id_psu, function(psu)
+    setNames(s$desc2[[psu]]$precalc$diago, s$desc2[[psu]]$precalc$id)
+  ))
+
+  pi1_ssu <- s$pi_psu[s$psu_by_ssu]   # pi_1 du PSU parent de chaque SSU
+  pi2_ssu <- s$pi_ssu                   # pi_2 conditionnel de chaque SSU
+
+  # Formule Rao : diago[ssu] = Q1[psu]/pi2[ssu]^2 + (1/pi1[psu]^2 - Q1[psu]) * Q2[ssu]
+  expected_diago <- q1[s$psu_by_ssu] / pi2_ssu^2 +
+    (1 / pi1_ssu^2 - q1[s$psu_by_ssu]) * q2[s$id_ssu]
+  names(expected_diago) <- s$id_ssu
+
+  expect_equal(q_rao$diago[s$id_ssu], expected_diago[s$id_ssu])
+})
+
+test_that("var_rao_multiple_directe : stage_data[[k]]$diago == description_k$precalc$diago (2 étapes)", {
+  s <- .make_2stage_setup(seed = 15L)
+
+  prec_dir <- var_rao_multiple_directe(y = NULL, description1 = s$desc1, description2 = s$desc2)
+
+  # Stage 1 : diago doit correspondre à description1$precalc$diago
+  expect_equal(
+    prec_dir$stage_data[[1]]$diago,
+    setNames(s$desc1$precalc$diago, s$desc1$precalc$id)
+  )
+
+  # Stage 2 : diago doit correspondre aux diago des descriptions du 2e degré
+  diago_2_expected <- unlist(lapply(s$id_psu, function(psu)
+    setNames(s$desc2[[psu]]$precalc$diago, s$desc2[[psu]]$precalc$id)
+  ))
+  diago_2_stored <- prec_dir$stage_data[[2]]$diago
+
+  expect_equal(diago_2_stored[names(diago_2_expected)], diago_2_expected)
+})
+
+test_that("var_rao_multiple_directe : cumul_weight étape 2 = 1/pi1^2 - Q1 (2 étapes)", {
+  s <- .make_2stage_setup(seed = 17L)
+
+  prec_dir <- var_rao_multiple_directe(y = NULL, description1 = s$desc1, description2 = s$desc2)
+
+  q1 <- setNames(s$desc1$precalc$diago, s$desc1$precalc$id)
+  expected_cw <- 1 / s$pi_psu^2 - q1[s$id_psu]
+
+  expect_equal(prec_dir$stage_data[[2]]$cumul_weight[s$id_psu], expected_cw)
+})
+
+test_that("var_rao_multiple_directe : cumul_weight étape 3 = prod (1/pi^2 - Q) (3 étapes)", {
+  s <- .make_3stage_setup(seed = 19L)
+
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2,
+                                       description3 = s$desc3)
+
+  # cumul_weight[stage 2][psu] = 1/pi1[psu]^2 - Q1[psu]
+  q1  <- setNames(s$desc1$precalc$diago, s$desc1$precalc$id)
+  cw2_expected <- 1 / s$pi_psu^2 - q1[s$id_psu]
+  expect_equal(prec_dir$stage_data[[2]]$cumul_weight[s$id_psu], cw2_expected)
+
+  # cumul_weight[stage 3][ssu] = cw2[psu_of_ssu] * (1/pi2[ssu]^2 - Q2[ssu])
+  q2 <- unlist(lapply(s$id_psu, function(psu)
+    setNames(s$desc2[[psu]]$precalc$diago, s$desc2[[psu]]$precalc$id)
+  ))
+  cw3_expected <- cw2_expected[s$psu_by_ssu] * (1 / s$pi_ssu^2 - q2[s$id_ssu])
+  names(cw3_expected) <- s$id_ssu
+
+  expect_equal(
+    prec_dir$stage_data[[3]]$cumul_weight[s$id_ssu],
+    cw3_expected[s$id_ssu]
+  )
+})
+
+test_that("var_rao_multiple_directe : stage_data[[k]]$diago == description_k$precalc$diago (3 étapes)", {
+  s <- .make_3stage_setup(seed = 21L)
+
+  prec_dir <- var_rao_multiple_directe(y = NULL,
+                                       description1 = s$desc1,
+                                       description2 = s$desc2,
+                                       description3 = s$desc3)
+
+  # Stage 1
+  expect_equal(
+    prec_dir$stage_data[[1]]$diago,
+    setNames(s$desc1$precalc$diago, s$desc1$precalc$id)
+  )
+
+  # Stage 2
+  diago_2_expected <- unlist(lapply(s$id_psu, function(psu)
+    setNames(s$desc2[[psu]]$precalc$diago, s$desc2[[psu]]$precalc$id)
+  ))
+  expect_equal(
+    prec_dir$stage_data[[2]]$diago[names(diago_2_expected)],
+    diago_2_expected
+  )
+
+  # Stage 3
+  diago_3_expected <- unlist(lapply(s$id_ssu, function(ssu)
+    setNames(s$desc3[[ssu]]$precalc$diago, s$desc3[[ssu]]$precalc$id)
+  ))
+  expect_equal(
+    prec_dir$stage_data[[3]]$diago[names(diago_3_expected)],
+    diago_3_expected
+  )
+})
+
+test_that("var_Rao_multiple : diago combiné satisfait la formule analytique de Rao (3 étapes)", {
+  s <- .make_3stage_setup(seed = 23L)
+
+  prec_rec <- var_Rao_multiple(y = NULL,
+                               description1 = s$desc1,
+                               description2 = s$desc2,
+                               description3 = s$desc3)
+  # Le precalc final est q_rao (résultat du dernier var_Rao imbriqué)
+  # Au 1er niveau d'imbrication : diago_12[ssu] = Q1[psu]/pi2^2 + (1/pi1^2 - Q1)*Q2
+  q1 <- setNames(s$desc1$precalc$diago, s$desc1$precalc$id)
+  # setNames(NULL) sur l'itérateur évite les noms composés ("id_psu1.id_ssu1") dans unlist
+  q2 <- unlist(lapply(setNames(s$id_psu, NULL), function(psu)
+    setNames(s$desc2[[psu]]$precalc$diago, s$desc2[[psu]]$precalc$id)
+  ))
+  pi1_ssu <- s$pi_psu[s$psu_by_ssu]
+  pi2_ssu <- s$pi_ssu
+
+  diago_12 <- q1[s$psu_by_ssu] / pi2_ssu^2 +
+    (1 / pi1_ssu^2 - q1[s$psu_by_ssu]) * q2[s$id_ssu]
+  names(diago_12) <- s$id_ssu
+
+  # pi_12[ssu] = pi1[psu] * pi2[ssu]
+  pi12_ssu <- setNames(pi1_ssu * pi2_ssu, s$id_ssu)  # pi1_ssu herite des noms PSU, on corrige
+
+  # Au 2e niveau : diago_123[tsu] = diago_12[ssu]/pi3^2 + (1/pi12^2 - diago_12)*Q3
+  q3 <- unlist(lapply(setNames(s$id_ssu, NULL), function(ssu)
+    setNames(s$desc3[[ssu]]$precalc$diago, s$desc3[[ssu]]$precalc$id)
+  ))
+  pi3_tsu        <- s$pi_tsu
+  pi12_by_tsu    <- pi12_ssu[s$ssu_by_tsu]
+  diago12_by_tsu <- diago_12[s$ssu_by_tsu]
+
+  expected_diago_123 <- diago12_by_tsu / pi3_tsu^2 +
+    (1 / pi12_by_tsu^2 - diago12_by_tsu) * q3[s$id_tsu]
+  names(expected_diago_123) <- s$id_tsu
+
+  expect_equal(
+    prec_rec$q_rao$diago[s$id_tsu],
+    expected_diago_123[s$id_tsu]
+  )
+})
